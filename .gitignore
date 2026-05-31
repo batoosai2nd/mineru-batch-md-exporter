@@ -1,0 +1,23 @@
+# Secrets
+MinerU_APIKey.txt
+.env
+MinerU_info/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Tests and local tooling
+.pytest_cache/
+
+# PyInstaller outputs
+build/
+dist/
+release/
+*.spec
+
+# Local OS/editor noise
+.DS_Store
+Thumbs.db
