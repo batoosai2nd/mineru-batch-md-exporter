@@ -72,6 +72,31 @@ class MinerUDragToMdTests(unittest.TestCase):
             if old is not None:
                 os.environ["MINERU_TOKEN"] = old
 
+    def test_write_api_token_to_script_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            script_dir = root / "app"
+            cwd = root / "cwd"
+            script_dir.mkdir()
+            cwd.mkdir()
+
+            target = app.write_api_token(" new-token ", app.AppPaths(script_dir=script_dir, cwd=cwd))
+
+            self.assertEqual(target, script_dir / app.TOKEN_FILENAME)
+            self.assertEqual(target.read_text(encoding="utf-8"), "new-token\n")
+
+    def test_find_cli_prefers_bundled_binary(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            bundled = root / app.BUNDLED_CLI_RELATIVE
+            bundled.parent.mkdir(parents=True)
+            bundled.write_text("fake", encoding="utf-8")
+
+            with mock.patch.object(app, "resource_dir", return_value=root), mock.patch.object(
+                app, "app_paths", return_value=app.AppPaths(script_dir=root / "app", cwd=root)
+            ), mock.patch.object(app.shutil, "which", return_value="system-cli"):
+                self.assertEqual(app.find_cli(), str(bundled))
+
     def test_build_command_hides_token_and_adds_ocr_only_when_requested(self):
         source = Path("demo.pdf")
 
@@ -118,6 +143,11 @@ class MinerUDragToMdTests(unittest.TestCase):
         self.assertTrue(app._should_retry('{"retry_after": 12}'))
         self.assertEqual(app._retry_after_seconds('{"retry_after": 12}'), 12)
         self.assertEqual(app._retry_after_seconds("retry after 8"), 8)
+
+    def test_token_error_detection(self):
+        self.assertTrue(app._looks_like_token_error("401 unauthorized: invalid token"))
+        self.assertTrue(app._looks_like_token_error("403 forbidden"))
+        self.assertFalse(app._looks_like_token_error("file format not supported"))
 
 
 if __name__ == "__main__":

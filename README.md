@@ -14,6 +14,12 @@ MinerU can batch-convert documents, but each result is placed in a separate gene
 
 Supported inputs: PDF, images, DOC/DOCX, PPT/PPTX, XLS/XLSX, HTML.
 
+## Packaged CLI
+
+The Windows release bundles the official `mineru-open-api` Windows x64 binary, so end users do not need to install the npm package separately. The bundled CLI is from the Apache-2.0 licensed `mineru-open-api` package published by MinerU/OpenDataLab.
+
+When running from source, the app uses the bundled binary under `vendor/mineru-open-api/win-x64/` when present, then falls back to `mineru-open-api` on `PATH`.
+
 ## API Key
 
 Do not commit your API key.
@@ -27,10 +33,13 @@ The app reads the token in this order:
 
 For the packaged exe, place `MinerU_APIKey.txt` beside the exe, or set `MINERU_TOKEN`.
 
+You can also click **设置/更新 Token** inside the app. If no token is configured, or MinerU returns an authentication error, the app will remind you to update it and show the token page:
+
+https://mineru.net/apiManage/token
+
 ## Requirements
 
 - Windows
-- `mineru-open-api` installed and available on `PATH`
 - MinerU API token
 
 ## Run From Source
@@ -44,7 +53,7 @@ python mineru_batch_md_exporter.py
 
 ```powershell
 python -m pip install pyinstaller tkinterdnd2
-python -m PyInstaller --noconfirm --windowed --name "MinerU Batch Markdown Exporter" --collect-all tkinterdnd2 mineru_batch_md_exporter.py
+python -m PyInstaller --noconfirm --windowed --name "MinerU Batch Markdown Exporter" --collect-all tkinterdnd2 --add-binary "vendor/mineru-open-api/win-x64/mineru-open-api.exe;vendor/mineru-open-api/win-x64" mineru_batch_md_exporter.py
 ```
 
 The exe will be created under `dist/MinerU Batch Markdown Exporter/`.

@@ -8,12 +8,13 @@ import subprocess
 import sys
 import threading
 import time
+import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD
@@ -23,6 +24,9 @@ except ImportError:  # pragma: no cover - exercised manually at app startup
 
 
 CLI_NAME = "mineru-open-api"
+TOKEN_FILENAME = "MinerU_APIKey.txt"
+TOKEN_URL = "https://mineru.net/apiManage/token"
+BUNDLED_CLI_RELATIVE = Path("vendor") / "mineru-open-api" / "win-x64" / "mineru-open-api.exe"
 DEFAULT_TIMEOUT_SECONDS = 1800
 MAX_RETRY_WAIT_SECONDS = 300
 SUPPORTED_EXTENSIONS = {
@@ -66,6 +70,7 @@ class ConvertResult:
     ok: bool
     output_path: Path | None = None
     message: str = ""
+    token_invalid: bool = False
 
 
 def app_paths() -> AppPaths:
@@ -74,6 +79,12 @@ def app_paths() -> AppPaths:
     else:
         script_dir = Path(__file__).resolve().parent
     return AppPaths(script_dir=script_dir, cwd=Path.cwd().resolve())
+
+
+def resource_dir() -> Path:
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        return Path(sys._MEIPASS).resolve()
+    return Path(__file__).resolve().parent
 
 
 def is_supported_file(path: Path) -> bool:
@@ -138,10 +149,10 @@ def read_api_token(paths: AppPaths | None = None) -> tuple[str | None, str | Non
 
     paths = paths or app_paths()
     candidates = [
-        paths.script_dir / "MinerU_APIKey.txt",
-        paths.script_dir.parent / "MinerU_APIKey.txt",
-        paths.script_dir.parent.parent / "MinerU_APIKey.txt",
-        paths.cwd / "MinerU_APIKey.txt",
+        paths.script_dir / TOKEN_FILENAME,
+        paths.script_dir.parent / TOKEN_FILENAME,
+        paths.script_dir.parent.parent / TOKEN_FILENAME,
+        paths.cwd / TOKEN_FILENAME,
     ]
 
     seen: set[Path] = set()
@@ -160,6 +171,18 @@ def read_api_token(paths: AppPaths | None = None) -> tuple[str | None, str | Non
     return None, None
 
 
+def write_api_token(token: str, paths: AppPaths | None = None) -> Path:
+    paths = paths or app_paths()
+    target = paths.script_dir / TOKEN_FILENAME
+    try:
+        target.write_text(token.strip() + "\n", encoding="utf-8")
+        return target
+    except OSError:
+        fallback = paths.cwd / TOKEN_FILENAME
+        fallback.write_text(token.strip() + "\n", encoding="utf-8")
+        return fallback
+
+
 def _first_non_empty_line(path: Path) -> str | None:
     text = path.read_text(encoding="utf-8-sig", errors="replace")
     for line in text.splitlines():
@@ -170,6 +193,13 @@ def _first_non_empty_line(path: Path) -> str | None:
 
 
 def find_cli() -> str | None:
+    candidates = [
+        resource_dir() / BUNDLED_CLI_RELATIVE,
+        app_paths().script_dir / BUNDLED_CLI_RELATIVE,
+    ]
+    for candidate in candidates:
+        if candidate.exists():
+            return str(candidate)
     return shutil.which(CLI_NAME)
 
 
@@ -191,7 +221,7 @@ def build_command(source: Path, *, ocr: bool, cli_path: str | None = None) -> li
 def convert_file(source: Path, *, token: str, ocr: bool) -> ConvertResult:
     cli_path = find_cli()
     if not cli_path:
-        return ConvertResult(False, message=f"未找到 {CLI_NAME}，请先安装或检查 PATH。")
+        return ConvertResult(False, message=f"未找到内置或系统 {CLI_NAME}。")
 
     output_path = next_markdown_path(source)
     command = build_command(source, ocr=ocr, cli_path=cli_path)
@@ -210,7 +240,11 @@ def convert_file(source: Path, *, token: str, ocr: bool) -> ConvertResult:
             return ConvertResult(True, output_path=output_path, message="完成")
         combined = f"{second.stdout}\n{second.stderr}"
 
-    return ConvertResult(False, message=_summarize_error(combined, first.returncode))
+    return ConvertResult(
+        False,
+        message=_summarize_error(combined, first.returncode),
+        token_invalid=_looks_like_token_error(combined),
+    )
 
 
 def _run_mineru(command: list[str], token: str) -> subprocess.CompletedProcess[str]:
@@ -255,6 +289,23 @@ def _summarize_error(output: str, returncode: int) -> str:
     return summary[:500]
 
 
+def _looks_like_token_error(output: str) -> bool:
+    lower = output.lower()
+    token_markers = [
+        "401",
+        "403",
+        "unauthorized",
+        "forbidden",
+        "invalid token",
+        "token expired",
+        "no api token",
+        "auth",
+        "authentication",
+        "authorization",
+    ]
+    return any(marker in lower for marker in token_markers)
+
+
 class MinerUDragApp:
     def __init__(self) -> None:
         if TkinterDnD is None or DND_FILES is None:
@@ -294,6 +345,8 @@ class MinerUDragApp:
         ttk.Button(controls, text="选择文件", command=self._choose_files).pack(side=tk.LEFT)
         ttk.Button(controls, text="选择文件夹", command=self._choose_folder).pack(side=tk.LEFT, padx=(8, 0))
         ttk.Checkbutton(controls, text="OCR（扫描件时勾选）", variable=self.ocr_var).pack(side=tk.LEFT, padx=(16, 0))
+        ttk.Button(controls, text="设置/更新 Token", command=self._set_token).pack(side=tk.LEFT, padx=(16, 0))
+        ttk.Button(controls, text="打开 Token 页面", command=self._open_token_page).pack(side=tk.LEFT, padx=(8, 0))
         ttk.Button(controls, text="清空列表", command=self._clear_finished).pack(side=tk.RIGHT)
 
         drop = ttk.Label(
@@ -330,15 +383,42 @@ class MinerUDragApp:
     def _check_startup(self) -> None:
         messages = []
         if not find_cli():
-            messages.append(f"未找到 {CLI_NAME}。")
+            messages.append(f"未找到内置或系统 {CLI_NAME}。")
         token, source = read_api_token()
         if not token:
-            messages.append("未找到 MinerU API token。请设置 MINERU_TOKEN 或填写 MinerU_APIKey.txt。")
+            messages.append(
+                "未配置 MinerU token。请点击“设置/更新 Token”，或前往下面的网址申请：\n"
+                f"{TOKEN_URL}"
+            )
         elif source != "MINERU_TOKEN":
-            self.status_var.set("已从 MinerU_APIKey.txt 读取 API token。")
+            self.status_var.set(f"已从 {TOKEN_FILENAME} 读取 MinerU token。")
 
         if messages:
             messagebox.showwarning("启动检查", "\n".join(messages))
+
+    def _set_token(self) -> None:
+        token = simpledialog.askstring(
+            "设置 MinerU Token",
+            f"请输入 MinerU token。\n申请地址：{TOKEN_URL}",
+            parent=self.root,
+            show="*",
+        )
+        if token is None:
+            return
+        token = token.strip()
+        if not token:
+            messagebox.showwarning("设置 MinerU Token", "Token 不能为空。")
+            return
+        try:
+            target = write_api_token(token)
+        except OSError as exc:
+            messagebox.showerror("设置 MinerU Token", f"保存 token 失败：{exc}")
+            return
+        self.status_var.set(f"已保存 MinerU token 到 {target.name}。")
+        messagebox.showinfo("设置 MinerU Token", f"已保存 token。\n如需重新申请：{TOKEN_URL}")
+
+    def _open_token_page(self) -> None:
+        webbrowser.open(TOKEN_URL)
 
     def _on_drop(self, event: object) -> None:
         data = getattr(event, "data", "")
@@ -404,7 +484,8 @@ class MinerUDragApp:
             token, _ = read_api_token()
             if not token:
                 job.status = "失败"
-                job.message = "未找到 MinerU API token。"
+                job.message = "未配置 MinerU token。"
+                self.ui_events.put(("token_missing", job, job.message))
                 self.ui_events.put(("done", job, job.message))
                 self.jobs.task_done()
                 continue
@@ -423,6 +504,8 @@ class MinerUDragApp:
             else:
                 job.status = "失败"
                 job.message = result.message
+                if result.token_invalid:
+                    self.ui_events.put(("token_invalid", job, job.message))
             self.ui_events.put(("done", job, job.message))
             self.jobs.task_done()
 
@@ -435,6 +518,14 @@ class MinerUDragApp:
 
             if kind == "idle":
                 self.status_var.set(message)
+                continue
+
+            if kind == "token_invalid":
+                self._show_token_invalid_warning(job.message)
+                continue
+
+            if kind == "token_missing":
+                self._show_token_missing_warning()
                 continue
 
             if kind == "status":
@@ -460,6 +551,21 @@ class MinerUDragApp:
                 if resolved is not None:
                     self.known_files.discard(resolved)
                 self.tree.delete(item_id)
+
+    def _show_token_invalid_warning(self, detail: str) -> None:
+        messagebox.showwarning(
+            "MinerU Token 需要更新",
+            "MinerU token 无法使用，可能已经到期。请点击“设置/更新 Token”输入新的 token。\n\n"
+            f"申请地址：{TOKEN_URL}\n\n"
+            f"错误摘要：{detail[:300]}",
+        )
+
+    def _show_token_missing_warning(self) -> None:
+        messagebox.showwarning(
+            "需要 MinerU Token",
+            "未配置 MinerU token。请点击“设置/更新 Token”输入 token。\n\n"
+            f"申请地址：{TOKEN_URL}",
+        )
 
 
 def main() -> int:
